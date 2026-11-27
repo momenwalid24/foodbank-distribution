@@ -1,0 +1,147 @@
+diff --git a/frontend/js/distribution.js b/frontend/js/distribution.js
+index 13fd8b9..9af2afe 100644
+--- a/frontend/js/distribution.js
++++ b/frontend/js/distribution.js
+@@ -23,9 +23,9 @@ async function loadFamilyPickers() {
+     const give = document.getElementById('familySelect');
+     const hist = document.getElementById('historyFamily');
+     give.replaceChildren(el('option', { value: '' }, 'Choose an active family...'),
+-      ...families.filter((f) => f.status === 'active').map((f) => el('option', { value: f.family_id }, `${f.household_ref} (${f.household_size} people)`)));
++      ...families.filter((f) => f.status === 'active').map((f) => el('option', { value: f.id }, `${f.household_ref} (${f.household_size} people)`)));
+     hist.replaceChildren(el('option', { value: '' }, 'All families'),
+-      ...families.map((f) => el('option', { value: f.family_id }, f.household_ref)));
++      ...families.map((f) => el('option', { value: f.id }, f.household_ref)));
+   } catch (err) { showMessage('msg', err.message, 'error'); }
+ }
+ 
+@@ -42,7 +42,7 @@ function familyRow(f) {
+ 
+ async function setStatus(f, status) {
+   try {
+-    await Api.patch(`/api/families/${f.family_id}`, { status });
++    await Api.patch(`/api/families/${f.id}`, { status });
+     showMessage('msg', `${f.household_ref} is now ${status}.`, 'success');
+     await Promise.all([loadFamilies(), loadFamilyPickers()]);
+   } catch (err) { showMessage('msg', err.message, 'error'); }
+@@ -74,7 +74,7 @@ familyForm.addEventListener('submit', async (e) => {
+   if (phone && !/^[0-9+\-\s]{6,30}$/.test(phone)) return showMessage('familyMsg', 'Phone can only contain digits, spaces, + and -', 'error');
+   try {
+     if (editingFamily) {
+-      await Api.patch(`/api/families/${editingFamily.family_id}`, { household_size: size, contact_phone: phone || null });
++      await Api.patch(`/api/families/${editingFamily.id}`, { household_size: size, contact_phone: phone || null });
+     } else {
+       const ref = familyForm.household_ref.value.trim().toUpperCase();
+       if (!/^[A-Z0-9-]{3,30}$/.test(ref)) return showMessage('familyMsg', 'Reference: 3-30 letters, digits or dashes (e.g. FAM-0007)', 'error');
+@@ -133,7 +133,7 @@ document.getElementById('distForm').addEventListener('submit', async (e) => {
+   try {
+     const d = await Api.post('/api/distributions', { family_id: familyId, items: lines, ...(notes ? { notes } : {}) });
+     showMessage('distMsg', '');
+-    showMessage('msg', `Distribution #${d.distribution_id} recorded for ${d.household_ref}. Stock updated.`, 'success');
++    showMessage('msg', `Distribution #${d.id} recorded for ${d.household_ref}. Stock updated.`, 'success');
+     e.target.reset();
+     document.getElementById('lineRows').replaceChildren();
+     await loadStock();
+@@ -152,7 +152,7 @@ async function loadHistory() {
+     const q = qs(f);
+     const { distributions } = await Api.get(`/api/distributions${q ? `?${q}` : ''}`);
+     tbody.replaceChildren(...(distributions.length ? distributions.map((d) => el('tr', {},
+-      el('td', {}, d.distribution_id), el('td', {}, fmtDateTime(d.distributed_at)), el('td', {}, d.household_ref),
++      el('td', {}, d.id), el('td', {}, fmtDateTime(d.distributed_at)), el('td', {}, d.household_ref),
+       el('td', {}, d.items.map((i) => `${i.quantity} ${i.unit} ${i.name}`).join(', ')),
+       el('td', {}, d.staff_name), el('td', {}, d.notes || '-'))) : [el('tr', {}, el('td', { colspan: 6 }, 'No distributions in this period.'))]));
+   } catch (err) { tbody.replaceChildren(el('tr', {}, el('td', { colspan: 6 }, `Could not load history: ${err.message}`))); }
+diff --git a/frontend/js/users.js b/frontend/js/users.js
+index 0ee6739..2cfbe19 100644
+--- a/frontend/js/users.js
++++ b/frontend/js/users.js
+@@ -14,7 +14,7 @@ async function loadUsers() {
+ }
+ 
+ function userRow(u) {
+-  const isMe = u.user_id === user.id;
++  const isMe = u.id === user.id;
+   const actions = el('td', { class: 'actions' });
+   if (!isMe) { // an admin cannot demote or deactivate themselves (the API refuses it too)
+     const other = u.role === 'admin' ? 'staff' : 'admin';
+@@ -32,7 +32,7 @@ function userRow(u) {
+ async function update(u, body, done) {
+   if (body.role === 'admin' && !window.confirm(`Give ${u.name} full admin rights?`)) return;
+   try {
+-    await Api.patch(`/api/users/${u.user_id}`, body);
++    await Api.patch(`/api/users/${u.id}`, body);
+     showMessage('msg', `${done}.`, 'success');
+     loadUsers();
+   } catch (err) { showMessage('msg', err.message, 'error'); }
+diff --git a/services/distribution-service/src/routes/families.js b/services/distribution-service/src/routes/families.js
+index 89c1109..335c33b 100644
+--- a/services/distribution-service/src/routes/families.js
++++ b/services/distribution-service/src/routes/families.js
+@@ -22,14 +22,14 @@ const createSchema = z.object({
+ const patchSchema = z.object({
+   household_size: z.number().int().min(1).max(30).optional(),
+   contact_phone: phone.nullable().optional(),
+-  status: z.enum(['active', 'suspended']).optional(),
++  status: z.enum(['active', 'inactive']).optional(),
+ }).strict().refine((v) => Object.keys(v).length > 0, 'send at least one field');
+ 
+ router.get('/', async (req, res, next) => {
+   try {
+     const q = typeof req.query.q === 'string' ? req.query.q.trim().slice(0, 50) : '';
+     const status = req.query.status;
+-    if (status !== undefined && !['active', 'suspended'].includes(status)) throw httpError(400, 'status must be active or suspended');
++    if (status !== undefined && !['active', 'inactive'].includes(status)) throw httpError(400, 'status must be active or inactive');
+     const where = []; const vals = [];
+     if (q) { vals.push(`%${q.replace(/[\\%_]/g, '\\$&')}%`); where.push(`f.household_ref ILIKE $${vals.length}`); }
+     if (status) { vals.push(status); where.push(`f.status = $${vals.length}`); }
+diff --git a/services/distribution-service/src/services/pwnedPasswords.js b/services/distribution-service/src/services/pwnedPasswords.js
+index e69de29..2ce24d3 100644
+--- a/services/distribution-service/src/services/pwnedPasswords.js
++++ b/services/distribution-service/src/services/pwnedPasswords.js
+@@ -0,0 +1,32 @@
++// External API: Have I Been Pwned "Pwned Passwords" range API (k-anonymity).
++// Only the first 5 characters of the SHA-1 hash leave the server, never the password.
++// Fails open: if the API is slow or down, creating a user still works (returns 0).
++const crypto = require('crypto');
++const logger = require('../utils/logger');
++
++const URL_BASE = 'https://api.pwnedpasswords.com/range/';
++const TIMEOUT_MS = 3000;
++
++async function breachCount(password) {
++  try {
++    const sha1 = crypto.createHash('sha1').update(password).digest('hex').toUpperCase();
++    const prefix = sha1.slice(0, 5);
++    const suffix = sha1.slice(5);
++    const res = await fetch(URL_BASE + prefix, {
++      headers: { 'Add-Padding': 'true', 'User-Agent': 'food-bank-distribution-service' },
++      signal: AbortSignal.timeout(TIMEOUT_MS),
++    });
++    if (!res.ok) throw new Error(`HTTP ${res.status}`);
++    const text = await res.text();
++    for (const line of text.split('\n')) {
++      const [hashSuffix, count] = line.trim().split(':');
++      if (hashSuffix === suffix) return Number(count) || 0;
++    }
++    return 0;
++  } catch (err) {
++    logger.warn('PWNED_PASSWORDS_UNAVAILABLE', { message: err.message });
++    return 0;
++  }
++}
++
++module.exports = { breachCount };
+diff --git a/services/distribution-service/tests/security.test.js b/services/distribution-service/tests/security.test.js
+index e90de66..2a712c2 100644
+--- a/services/distribution-service/tests/security.test.js
++++ b/services/distribution-service/tests/security.test.js
+@@ -154,8 +154,8 @@ describe('distributions', () => {
+     pool.connect.mockResolvedValue(fakeClient({ family: null }));
+     expect((await post()).status).toBe(404);
+   });
+-  test('suspended family -> 409', async () => {
+-    pool.connect.mockResolvedValue(fakeClient({ family: { status: 'suspended' }, stock: [rice()] }));
++  test('inactive family -> 409', async () => {
++    pool.connect.mockResolvedValue(fakeClient({ family: { status: 'inactive' }, stock: [rice()] }));
+     expect((await post()).status).toBe(409);
+   });
+   test('validation: empty items, duplicates, zero qty, extra staff field -> 400', async () => {
